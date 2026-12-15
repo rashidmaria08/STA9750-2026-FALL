@@ -1,0 +1,712 @@
+---
+title: "Temperature and Reported Assault Incidents in NYC"
+subtitle: "Exploring the Relationship Across Different Times of Day"
+description: "STA 9750 | Final Individual Technical Report | NYC 2025"
+author: "Maria Rashid"
+date: "2026-12-17"
+date-format: "MMMM D, YYYY"
+date-title: "Published"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Show R code"
+    code-tools: true
+    number-sections: true
+    fig-width: 12
+    fig-height: 7
+    fig-align: center
+execute:
+  warning: false
+  message: false
+---
+
+## Research Question and Motivation
+
+Our group's overarching research question is: How are weather conditions, particularly temperature and precipitation, associated with the frequency, type, and geographic distribution of reported crime across New York City, and how do these patterns vary by borough and crime type? 
+
+Through our investigation into the influence of weather fluctuations and demographic factors on crime trends in 2025, we uncovered compelling correlations between weather and crime. Our findings revealed a distinct pattern: as temperatures increased, the number of reported crime incidents tends to rise. This correlation indicates that warmer temperatures encourage more outdoor activities, potentially increasing opportunities for criminal behavior. There are different types of crimes, one of which is assault, which involves physical attacks to cause harm to another person. During warmer temperatures, people tend to be outdoors more often, increasing social interactions that may lead to conflicts. However, warm temperatures don't always determine the number of assaults, as activities people engage in during different times of the day may influence the number of assaults. The time of day matters as there are different activities that occur during specific hours that may take up people's time that may limit their time to engage in activities that involve social gatherings. For example, in the morning and afternoon people are occupied with work, school, and daily responsibilities, while in the evening and overnight people are engaged in social gatherings, entertainment, and nightlife activities. This leads to my research question: How is temperature associated with reported assault incidents across different times of day? Conducting this research will help me better understand the relationship between weather and crime. Identifying when these assaults take place can help improve public safety, which potentially reduces crimes.
+
+
+## Relevant Prior Literature
+
+Ranson (2014) examined the relationship between weather conditions and criminal activity. It analyzed 30 years of crime and weather data across U.S. counties and found that higher temperatures were associated with increased criminal activity. These findings are associated with my research, as I am able to build on it to examine whether the relationship between temperature and reported assaults differs across times of day in NYC.
+
+## Data Acquisition
+The two datasets used to answer my research question were NYPD Complaint Data and historical weather data, which both focus on New York City in 2025. The crime dataset provides insight about reported criminal incidents, while the weather dataset provides information about weather conditions. By combining both datasets it allowed me to better understand the relationship between temperature and reported assault incidents across different times of day. The weather data was collected from one specific location to represent the entire city. However, the temperature may vary across neighborhoods and boroughs.
+
+```{r}
+library(tidyverse)
+library(lubridate)
+library(httr2)
+library(gt)
+
+dir.create(
+  "data/project",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+```
+
+### NYPD Crime Data
+```{r}
+# Download and cache NYC crime data for 2025
+
+crime_url <- "https://data.cityofnewyork.us/resource/qgea-i56i.csv"
+
+crime_file <- "data/project/crime_2025_clean.csv"
+
+if (!file.exists(crime_file)) {
+
+  crime_data <- request(crime_url) |>
+    req_url_query(
+      `$select` = "cmplnt_num,cmplnt_fr_dt,cmplnt_fr_tm,ofns_desc,boro_nm",
+      `$where` = "cmplnt_fr_dt >= '2025-01-01T00:00:00' AND cmplnt_fr_dt < '2026-01-01T00:00:00'",
+      `$limit` = 1000000
+    ) |>
+    req_timeout(300) |>
+    req_perform() |>
+    resp_body_string() |>
+    I() |>
+    read_csv(
+      col_types = cols(.default = col_character()),
+      show_col_types = FALSE
+    )
+
+  stopifnot(nrow(crime_data) > 0)
+
+  write_csv(crime_data, crime_file)
+
+} else {
+
+  crime_data <- read_csv(
+    crime_file,
+    col_types = cols(.default = col_character()),
+    show_col_types = FALSE
+  )
+
+}
+
+stopifnot(nrow(crime_data) > 0)
+
+stopifnot(nrow(problems(crime_data)) == 0)
+
+c(
+  crime_records = nrow(crime_data),
+  variables = ncol(crime_data)
+)
+```
+
+The dataset contained `r scales::comma(nrow(crime_data))` reported crime records across New York City in 2025. These records included all types of reported criminal activity throughout the year, not just assaults.
+
+### NYC Weather Data
+
+```{r}
+# Download and cache hourly weather data for NYC
+
+weather_file <- "data/project/weather_2025_extended.csv"
+
+if (!file.exists(weather_file)) {
+
+  weather_response <- request(
+    "https://archive-api.open-meteo.com/v1/archive"
+  ) |>
+    req_url_query(
+      latitude = 40.7128,
+      longitude = -74.0060,
+      start_date = "2025-01-01",
+      end_date = "2026-01-01",
+      hourly = "temperature_2m,precipitation",
+      temperature_unit = "fahrenheit",
+      timezone = "GMT",
+      models = "era5"
+    ) |>
+    req_timeout(120) |>
+    req_perform() |>
+    resp_body_json(simplifyVector = TRUE)
+
+  weather_data <- tibble(
+    datetime = ymd_hm(
+      weather_response$hourly$time,
+      tz = "UTC"
+    ),
+    temperature = weather_response$hourly$temperature_2m,
+    precipitation = weather_response$hourly$precipitation
+  )
+
+  stopifnot(nrow(weather_data) > 0)
+
+  write_csv(weather_data, weather_file)
+
+} else {
+
+  weather_data <- read_csv(
+    weather_file,
+    col_types = cols(
+      datetime = col_datetime(),
+      temperature = col_double(),
+      precipitation = col_double()
+    ),
+    show_col_types = FALSE
+  )
+
+}
+
+stopifnot(nrow(weather_data) > 0)
+
+c(
+  weather_observations = nrow(weather_data),
+  variables = ncol(weather_data)
+)
+```
+The weather dataset contained `r scales::comma(nrow(weather_data))` hourly weather observations, including temperature and precipitation. By understanding the temperature we will be able to clearly identify its association with reported assaults. Using hourly weather data was a key factor because temperature fluctuates throughout the day. The temperature during the morning may be extremely different during the afternoon or evening. Since my research question is about different times of the day, it was better for me to use hourly weather data.
+
+## Data Cleaning and Preparation
+
+
+### Cleaning Assault Records
+
+When taking a look at the assault records there are various criminal offenses. When cleaning the data we narrowed down to only keeping the data on felony assaults and assault in the third degree and related offenses. To improve accuracy we removed duplicate records and records with missing or invalid information.
+
+```{r}
+# Filter and clean assault incidents
+
+assault_data <- crime_data |>
+  filter(
+    ofns_desc %in% c(
+      "FELONY ASSAULT",
+      "ASSAULT 3 & RELATED OFFENSES"
+    ),
+    !is.na(cmplnt_num),
+    cmplnt_num != ""
+  ) |>
+  distinct(cmplnt_num, .keep_all = TRUE) |>
+  mutate(
+    date = ymd(substr(cmplnt_fr_dt, 1, 10)),
+    hour = hour(hms(cmplnt_fr_tm))
+  ) |>
+  filter(
+    !is.na(date),
+    !is.na(hour),
+    hour >= 0,
+    hour < 24,
+    year(date) == 2025
+  )
+
+c(
+  assault_records = nrow(assault_data),
+  variables = ncol(assault_data)
+)
+```
+After cleaning and filtering the crime dataset to make it organized and easy to understand,  we were left with `r scales::comma(nrow(assault_data))` rows, which represented the reported assaults, and `r ncol(assault_data)` columns that gave insight  about these incidents.
+
+### Preparing Weather Data
+
+```{r}
+# Convert weather time stamps to NYC local time
+
+weather_data <- weather_data |>
+  mutate(
+    datetime = with_tz(
+      datetime,
+      "America/New_York"
+    ),
+    date = as.Date(
+      datetime,
+      tz = "America/New_York"
+    ),
+    hour = hour(datetime)
+  ) |>
+  filter(year(date) == 2025)
+
+c(
+  hourly_weather_observations = nrow(weather_data),
+  variables = ncol(weather_data)
+)
+```
+Since the weather data was recorded in Coordinated Universal Time, we converted the timestamps to New York City's local time so that the weather and assaults records in 2025 are accurate.  The dataset contained a total of `r scales::comma(nrow(weather_data))` individual hours of weather data, and each row contained information about the temperature recorded during a specific hour.
+
+### Calculating Hourly Assault Counts
+
+```{r}
+# Calculate the number of assaults per hour
+
+hourly_assaults <- assault_data |>
+  group_by(date, hour) |>
+  summarise(
+    assault_count = n(),
+    .groups = "drop"
+  )
+
+c(
+  hourly_assault_observations = nrow(hourly_assaults),
+  variables = ncol(hourly_assaults)
+)
+```
+The assault dataset contained information on individual reported assault incidents. We calculated the number of reported assaults per hour and then grouped the assault records by date and hour. This will then help us when we create a graph when we are categorizing specific times of the day. We will be able to analyze every hour, and see how many assaults were reported and what the temperature was at that time. 
+
+### Combining the Datasets
+
+```{r}
+# Combine hourly weather and assault data
+# Exclude the repeated daylight saving time hour
+
+combined_data <- weather_data |>
+  group_by(date, hour) |>
+  summarise(
+    temperature = mean(
+      temperature,
+      na.rm = TRUE
+    ),
+    weather_hours = n(),
+    .groups = "drop"
+  ) |>
+  filter(weather_hours == 1) |>
+  select(-weather_hours) |>
+  left_join(
+    hourly_assaults,
+    by = c("date", "hour")
+  ) |>
+  mutate(
+    assault_count = replace_na(
+      assault_count,
+      0
+    ),
+    time_of_day = case_when(
+      hour >= 6 & hour < 12 ~ "Morning",
+      hour >= 12 & hour < 18 ~ "Afternoon",
+      hour >= 18 & hour < 24 ~ "Evening",
+      TRUE ~ "Overnight"
+    ),
+    time_of_day = factor(
+      time_of_day,
+      levels = c(
+        "Morning",
+        "Afternoon",
+        "Evening",
+        "Overnight"
+      )
+    )
+  ) |>
+  filter(
+    year(date) == 2025,
+    is.finite(temperature)
+  )
+
+c(
+  matched_hourly_observations = nrow(combined_data),
+  variables = ncol(combined_data)
+)
+```
+I divided the day into 4 categories: Morning which is from 6 AM–11:59 AM, afternoon which is from 12 PM–5:59 PM, evening which is from 6 PM–11:59 PM and overnight which is from 12 AM–5:59 AM. When doing our analysis, if we examined the day as only one category, we will miss the important differences between each time as people are doing different activities depending on the time of day. During the day there were some hours when there was no reported assaults.  As every hour of the day there may not be a crime committed. So instead of removing the hours, we gave them a value of zero.  This was important for us to do, because if it was removed it would make the average number of assaults higher than it actually was. This ensures that we are making accurate and fair comparison when it comes to different temperatures and times of the day.
+
+
+### Data Validation
+
+```{r}
+# Validate the datasets
+
+validation_results <- tibble(
+  measurement = c(
+    "Total crime records",
+    "Total assault records",
+    "Matched hourly observations",
+    "Total matched assault incidents",
+    "Unmatched assault incidents",
+    "Missing temperature values",
+    "Missing assault counts"
+  ),
+  value = c(
+    nrow(crime_data),
+    nrow(assault_data),
+    nrow(combined_data),
+    sum(combined_data$assault_count),
+    nrow(assault_data) -
+      sum(combined_data$assault_count),
+    sum(is.na(combined_data$temperature)),
+    sum(is.na(combined_data$assault_count))
+  )
+)
+
+validation_results |>
+  gt() |>
+  tab_header(
+    title = "Data Validation Summary",
+    subtitle = "New York City, 2025"
+  ) |>
+  cols_label(
+    measurement = "Measurement",
+    value = "Count"
+  ) |>
+  fmt_number(
+    columns = value,
+    decimals = 0
+  )
+```
+We are confident in using this data for our study, as `r scales::comma(sum(combined_data$assault_count))` assault records were successfully matched with weather data. Since only `r nrow(assault_data) - sum(combined_data$assault_count)` assault incidents were unmatched, very little information was lost, which is unlikely to make a major difference in the overall results. The final dataset contains `r scales::comma(nrow(combined_data))` hourly observations, each with a corresponding temperature value.
+
+```{r}
+# Identify assault records without matching weather observations
+
+unmatched_assaults <- hourly_assaults |>
+  anti_join(
+    combined_data,
+    by = c("date", "hour")
+  )
+
+unmatched_assaults
+```
+I wanted to investigate why the `r sum(unmatched_assaults[["assault_count"]])` assault records  were not matched with weather data. After running this code, I found that they were related to daylight saving time changes. On March 9, 2025, at 2 AM, there were 2 unmatched assault incidents. The clocks moved forward from 2 AM to 3 AM, which skipped 2 AM completely, and the 2 assaults were not matched with weather data. On November 2, 2025, at 1 AM, there were 26 unmatched assault incidents. The clocks moved backward from 2 AM to 1 AM. This means that 1 AM occurred twice, we did not know which of the two they belonged to. The best thing to do is to remove these unmatched assault records to ensure we have the most accurate results.
+
+## Exploratory Data Analysis
+
+### Average Hourly Assaults by Time of Day
+
+
+```{r}
+# Define consistent colors for all visualizations
+
+time_colors <- c(
+  "Morning" = "#3498DB",
+  "Afternoon" = "#E69F00",
+  "Evening" = "#984EA3",
+  "Overnight" = "#009E73"
+)
+# Compare average hourly assaults by time of day
+
+combined_data |>
+  group_by(time_of_day) |>
+  summarise(
+    average_assaults = mean(assault_count),
+    .groups = "drop"
+  ) |>
+  ggplot(
+    aes(
+      x = time_of_day,
+      y = average_assaults,
+      fill = time_of_day
+    )
+  ) +
+  geom_col(width = 0.6) +
+  geom_text(
+    aes(
+      label = sprintf(
+        "%.2f",
+        average_assaults
+      )
+    ),
+    vjust = -0.5,
+    size = 4
+  ) +
+  scale_fill_manual(
+    values = time_colors
+  ) +
+  scale_y_continuous(
+    expand = expansion(
+      mult = c(0, 0.15)
+    )
+  ) +
+  labs(
+    title = "Average Hourly Assaults by Time of Day",
+    subtitle = "New York City, 2025",
+    x = "Time of Day",
+    y = "Average Reported Assaults per Hour",
+    caption = "Sources: NYPD Complaint Data (Historic); Open-Meteo ERA5"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(
+      face = "bold",
+      size = 18
+    ),
+    panel.grid.minor = element_blank(),
+    plot.caption = element_text(
+      size = 9,
+      hjust = 0
+    ),
+    plot.background = element_rect(
+      fill = "white",
+      color = NA
+    )
+  )
+```
+This graph shows us the average number of reported assaults per hour during a specific time of day in New York City in 2025. During the Morning was the least with an average of `r sprintf("%.2f", mean(combined_data$assault_count[combined_data$time_of_day == "Morning"]))` assaults were reported per hour. This could be because everyone is focused on going to work and school rather than being a part of social activities. Afternoon was the second highest, averaging around `r sprintf("%.2f", mean(combined_data$assault_count[combined_data$time_of_day == "Afternoon"]))` assaults per hour. During the afternoon, it is likely that people start to interact with others, through these interactions it may create room for conflict to occur. The evening had the highest, averaging around `r sprintf("%.2f", mean(combined_data$assault_count[combined_data$time_of_day == "Evening"]))` assaults per hour. During the evening, assaults are high as people have some free time from their busy days and want to have fun so they engage in social activities and large gatherings, which can create opportunities for conflicts. Last overnight, was the second lowest with an average of `r sprintf("%.2f", mean(combined_data$assault_count[combined_data$time_of_day == "Overnight"]))` assaults reported per hour. This could be because most people are winding down from the long day they had and go home to sleep; this results in fewer public interactions. Through these findings we can assume that the number of reported assaults varies throughout the day. Overall it is important to consider the time of day to understand the crime patterns. As we saw there was approximately 86% more assaults were reported per hour during the evening than during the morning. Depending on the time of day made a huge difference on the number of reported assaults. 
+
+### Temperature and Reported Assaults
+
+
+```{r}
+# Group temperatures into five-degree intervals
+
+plot_data <- combined_data |>
+  mutate(
+    temperature_group =
+      floor(temperature / 5) * 5 + 2.5
+  ) |>
+  group_by(
+    time_of_day,
+    temperature_group
+  ) |>
+  summarise(
+    average_assaults = mean(assault_count),
+    observations = n(),
+    .groups = "drop"
+  ) |>
+  filter(observations >= 10)
+
+# Visualize temperature and reported assaults by time of day
+
+ggplot(
+  plot_data,
+  aes(
+    x = temperature_group,
+    y = average_assaults,
+    color = time_of_day
+  )
+) +
+  geom_point(
+    size = 2.5,
+    alpha = 0.6
+  ) +
+  geom_smooth(
+    aes(weight = observations),
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    linewidth = 1
+  ) +
+  scale_color_manual(
+    values = time_colors
+  ) +
+  labs(
+    title = "Temperature and Reported Assaults",
+    subtitle = "By Time of Day | NYC, 2025",
+    x = "Hourly Temperature (°F, 5°F Groups)",
+    y = "Average Reported Assaults per Hour",
+    color = "Time of Day",
+    caption = paste0(
+      "Morning: 6 AM–11:59 AM | Afternoon: 12 PM–5:59 PM\n",
+      "Evening: 6 PM–11:59 PM | Overnight: 12 AM–5:59 AM\n",
+      "Sources: NYPD Complaint Data (Historic); Open-Meteo ERA5"
+    )
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 18
+    ),
+    plot.subtitle = element_text(
+      size = 14
+    ),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    plot.caption = element_text(
+      size = 9,
+      hjust = 0
+    ),
+    plot.background = element_rect(
+      fill = "white",
+      color = NA
+    )
+  )
+```
+This graph shows us the relationship between temperature and the average number of reported assaults per hour across four different times of day in New York City in 2025. All four lines show an upward trend, this indicates that higher temperatures are associated with more reported assaults at every time of day. Evening has the steepest slope, meaning that reported assaults increase more rapidly as temperatures rise. Overnight has the second-steepest slope, meaning that even though fewer assaults generally occur overnight. Afternoon has a moderately upward slope, meaning that reported assaults gradually increase as temperatures rise. Morning has the flattest slope, meaning that as temperatures increase, the number of reported assaults increases only slightly. That being said, even though all 4 lines are positive they differ because reported assaults increase with temperature and differ depending on the time of day.
+
+
+
+## Statistical Analysis
+
+### Correlation and Regression Slopes
+
+```{r}
+# Calculate statistical results by time of day
+
+assault_results <- combined_data |>
+  group_by(time_of_day) |>
+  summarise(
+    total_assaults = sum(assault_count),
+    average_hourly_assaults = mean(assault_count),
+    correlation = cor(
+      temperature,
+      assault_count
+    ),
+    slope = coef(
+      lm(assault_count ~ temperature)
+    )[2],
+    .groups = "drop"
+  ) |>
+  arrange(desc(correlation))
+
+# Create a formatted statistical results table
+
+assault_results |>
+  gt() |>
+  tab_header(
+    title = "Temperature and Assaults by Time of Day",
+    subtitle = "New York City, 2025"
+  ) |>
+  cols_label(
+    time_of_day = "Time of Day",
+    total_assaults = "Total Assaults",
+    average_hourly_assaults = "Average Hourly Assaults",
+    correlation = "Correlation",
+    slope = "Regression Slope"
+  ) |>
+  fmt_number(
+    columns = total_assaults,
+    decimals = 0
+  ) |>
+  fmt_number(
+    columns = average_hourly_assaults,
+    decimals = 2
+  ) |>
+  fmt_number(
+    columns = c(correlation, slope),
+    decimals = 3
+  ) |>
+  tab_source_note(
+    source_note = "Slope represents the estimated change in hourly assaults for a 1°F increase in temperature."
+  ) |>
+  tab_source_note(
+    source_note = "Sources: NYPD Complaint Data (Historic) and Open-Meteo ERA5."
+  )
+```
+
+This table provides a statistical summary on the relationship between temperature and reported assaults across the four times of day. All four correlation values are positive, supporting that higher temperatures are associated with more reported assaults at every time of day. Evening has the highest correlation, meaning that temperature has a stronger association with reported assaults during the evening. Morning has the lowest correlation. Even though all correlations are positive, temperature alone may not contribute to assaults. The regression slope tells us how much the average number of reported assaults per hour is expected to increase every time temperature increases. Evening has the highest regression slope of `r sprintf("%.3f", assault_results[["slope"]][assault_results[["time_of_day"]] == "Evening"])`, while morning has the lowest of `r sprintf("%.3f", assault_results[["slope"]][assault_results[["time_of_day"]] == "Morning"])`,  suggesting that reported assaults increase almost three times as quickly during the evening compared to the morning for the same increase in temperature.
+
+
+### Regression Analysis: Temperature and Time of Day
+
+I chose a quasi-Poisson model because the outcome is count data, as it represents the number of reported assaults per hour. Unlike a standard Poisson model, it allows the variance in the number of assaults to be greater than the mean. By including months in both models, we are able to account for seasonal variation.
+
+```{r}
+# Create a month variable to account for seasonal variation
+
+combined_data <- combined_data |>
+  mutate(month = factor(month(date)))
+
+# Model without interaction
+
+model1 <- glm(
+  assault_count ~ temperature + time_of_day + month,
+  family = quasipoisson(link = "log"),
+  data = combined_data
+)
+
+# Model with interaction
+
+model2 <- glm(
+  assault_count ~ temperature * time_of_day + month,
+  family = quasipoisson(link = "log"),
+  data = combined_data
+)
+
+# Compare the two regression models
+
+model_comparison <- anova(model1, model2, test = "F")
+
+model_comparison
+```
+Model 1 assumes that as temperature increases by the same amount,  the assault rates change by the same percentage in every time period. However, in Model 2, the temperature increases by the same amount, but there  may be different percentage changes in assault rates. Moreover, the F-statistic is  `r round(model_comparison$F[2], 3)`
+ and the p-value is `r format.pval(model_comparison$"Pr(>F)"[2], digits = 3) ` . Since the p-value is below 0.05, the results are statistically significant. This supports my claim that the relationship between temperature and reported assaults differs depending on the time of day, while accounting for seasonal variation. 
+
+## Robustness Check
+
+```{r}
+# Remove daylight saving time transition dates
+
+robustness_data <- combined_data |>
+  filter(!date %in% as.Date(c("2025-03-09", "2025-11-02")))
+
+# Rerun Model 1 without interaction
+
+robust_model1 <- update(
+  model1,
+  data = robustness_data
+)
+
+# Rerun Model 2 with interaction
+
+robust_model2 <- update(
+  model2,
+  data = robustness_data
+)
+
+# Compare the two models
+
+robust_comparison <- anova(
+  robust_model1,
+  robust_model2,
+  test = "F"
+)
+
+# Create a comparison table
+
+tibble(
+  statistical_test = c(
+    "Original Quasi-Poisson F-test",
+    "F-test Excluding DST Transition Dates"
+  ),
+  f_statistic = c(
+    model_comparison$F[2],
+    robust_comparison$F[2]
+  ),
+  p_value = c(
+    model_comparison$"Pr(>F)"[2],
+    robust_comparison$"Pr(>F)"[2]
+  )
+) |>
+  gt() |>
+  tab_header(
+    title = "Temperature and Time of Day: Robustness Check",
+    subtitle = "New York City, 2025"
+  ) |>
+  cols_label(
+    statistical_test = "Statistical Test",
+    f_statistic = "F-statistic",
+    p_value = "P-value"
+  ) |>
+  fmt_number(
+    columns = f_statistic,
+    decimals = 3
+  ) |>
+  fmt_scientific(
+    columns = p_value,
+    decimals = 3
+  )
+```
+After removing the daylight saving time transition dates there was only a slight change in the F-statistic, as it increased from  `r round(model_comparison$F[2], 3)` to `r round(robust_comparison$F[2], 3)`. The p-value remained below 0.05, which showed that the results remained statistically significant. Overall, removing the dates did not have a significant impact on my  overall conclusion.
+ 
+
+## Limitations
+
+Even though, based on the findings there is a positive relationship between temperature and reported assaults, there are other factors that might affect the results. One of them being time uncertainty. The time recorded in the NYPD dataset may not be the exact time the assaults happened. This could affect the accuracy because some assaults may be matched with the wrong temperature or placed in the wrong time-of-day category. Another limitation of this study is that the weather data was based on one location that represented all of New York City. This can affect accuracy as temperatures may differ across the five boroughs. Additionally, the study focused on temperature and did not take into account other weather conditions such as rain or snow which may also affect the relationship between temperature and reported assaults. Lastly, although reported assaults tend to increase as temperatures rise, the correlation values are not high enough to suggest a strong relationship. We cannot prove that higher temperatures directly cause assaults. That being said, other factors, such as outdoor activities and social gatherings, may influence the number of assaults. 
+
+
+
+## Conclusion
+
+That being said, throughout this study, we were able to better understand the relationship between temperature and reported assaults across different times of the day. Specifically, our findings helped us identify how this relationship differs during the morning, afternoon, evening, and overnight in New York City in 2025. The findings indicated that higher temperatures are associated with more reported assaults at every time of day. Evenings had the highest average number of reports, while morning had the lowest. Afternoon had the second highest average, while overnight was the second lowest with an average. When taking a look at the regression slope, even though all 4 lines are positive they differ because at the rate the reported assaults increased with temperature differed depending on the time of day. Evening had the steepest regression slope, while morning had the flattest.  That being said, it is important to consider both temperature and time of day when examining crime patterns. After conducting my regression analysis,  it showed that the relationship between temperature and reported assaults differs depending on the time of day, even after accounting for seasonal variation.  The robustness check showed that  after removing the daylight saving time transition dates there was only a slight change in the F-statistic, and the results remained statistically significant. Overall, removing the dates did not have a significant impact on my overall conclusion.
+
+Given these findings, my individual research contributed to answering our overarching question about How are weather conditions, particularly temperature and precipitation, associated with the frequency, type, and geographic distribution of reported crime across New York City, and how do these patterns vary by borough and crime type? Through my findings we were able to understand the importance of why we should not only examine weather conditions but also when the crime actually occurred. The findings help generate a clear image on the crime patterns, which the law enforcement can then use to better understand when reported assaults may be more frequent. Police departments can study the crime patterns and can increase patrolling around those times.
+
+## Sources
+
+New York City Police Department. (2025). *NYPD Complaint Data Historic* [Data set]. NYC Open Data. https://data.cityofnewyork.us/Public-Safety/NYPD-Complaint-Data-Historic/qgea-i56i
+
+Open-Meteo. (2025). *Historical Weather API (ERA5)* [Data set]. https://open-meteo.com/en/docs/historical-weather-api
+
+Ranson, M. (2014). Crime, weather, and climate change. *Journal of Environmental Economics and Management, 67*(3), 274–302. https://doi.org/10.1016/j.jeem.2013.11.008
+ 
+ 
+
+::: {.callout-note collapse="true" title="AI Usage Statement"}
+
+Chat GPT was used to help write the code in this project, but all non-code text was generated without the use of any Generative AI tools.
+
+:::
+
